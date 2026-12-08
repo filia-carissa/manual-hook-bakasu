@@ -1,0 +1,433 @@
+From 8e635b3fa1577472848bfb0f5562d06ca2f50a8d Mon Sep 17 00:00:00 2001
+From: filia-carissa <anomaly.4rc@gmail.com>
+Date: Tue, 8 Dec 2026 21:30:32 +0700
+Subject: [PATCH] REMOVE: KSU hook cleaning
+
+---
+ drivers/Kconfig              |  1 -
+ drivers/Makefile             |  2 --
+ drivers/input/input.c        | 12 ------------
+ fs/exec.c                    |  8 --------
+ fs/internal.h                |  1 -
+ fs/namespace.c               | 30 ------------------------------
+ fs/open.c                    | 11 +----------
+ fs/read_write.c              | 10 ----------
+ fs/stat.c                    | 10 ----------
+ include/linux/seccomp.h      |  2 --
+ kernel/reboot.c              |  9 ---------
+ security/selinux/hooks.c     | 26 +++++++++++++-------------
+ security/selinux/selinuxfs.c |  4 ++--
+ security/selinux/xfrm.c      |  4 ++--
+ 14 files changed, 18 insertions(+), 112 deletions(-)
+
+diff --git a/drivers/Kconfig b/drivers/Kconfig
+index 3afe38d87..e58dc0154 100644
+--- a/drivers/Kconfig
++++ b/drivers/Kconfig
+@@ -233,5 +233,4 @@ source "drivers/gpu/msm/Kconfig"
+ 
+ source "drivers/energy_model/Kconfig"
+ 
+-source "drivers/kernelsu/Kconfig"
+ endmenu
+diff --git a/drivers/Makefile b/drivers/Makefile
+index f2d520af7..bac6f7b47 100644
+--- a/drivers/Makefile
++++ b/drivers/Makefile
+@@ -193,5 +193,3 @@ obj-$(CONFIG_UNISYS_VISORBUS)	+= visorbus/
+ obj-$(CONFIG_SIOX)		+= siox/
+ obj-$(CONFIG_GNSS)		+= gnss/
+ obj-$(CONFIG_SENSORS_SSC)	+= sensors/
+-
+-obj-$(CONFIG_KSU) += kernelsu/
+diff --git a/drivers/input/input.c b/drivers/input/input.c
+index 8e402a178..70ffffea3 100644
+--- a/drivers/input/input.c
++++ b/drivers/input/input.c
+@@ -444,23 +444,11 @@ static void input_handle_event(struct input_dev *dev,
+  * to 'seed' initial state of a switch or initial position of absolute
+  * axis, etc.
+  */
+-
+-#ifdef CONFIG_KSU
+-extern bool ksu_input_hook __read_mostly;
+-extern __attribute__((cold)) int ksu_handle_input_handle_event(
+-			unsigned int *type, unsigned int *code, int *value);
+-#endif
+-
+ void input_event(struct input_dev *dev,
+ 		 unsigned int type, unsigned int code, int value)
+ {
+ 	unsigned long flags;
+ 
+-#ifdef CONFIG_KSU
+-	if (unlikely(ksu_input_hook))
+-		ksu_handle_input_handle_event(&type, &code, &value);
+-#endif
+-
+ 	if (is_event_supported(type, dev->evbit, EV_MAX)) {
+ 
+ 		spin_lock_irqsave(&dev->event_lock, flags);
+diff --git a/fs/exec.c b/fs/exec.c
+index 9739a5805..a2ff36662 100644
+--- a/fs/exec.c
++++ b/fs/exec.c
+@@ -1913,20 +1913,12 @@ int do_execve_file(struct file *file, void *__argv, void *__envp)
+ 	return __do_execve_file(AT_FDCWD, NULL, argv, envp, 0, file);
+ }
+ 
+-#ifdef CONFIG_KSU
+-__attribute__((hot))
+-extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr,
+-				void *argv, void *envp, int *flags);
+-#endif
+  int do_execve(struct filename *filename,
+  	const char __user *const __user *__argv,
+  	const char __user *const __user *__envp)
+  {
+  	struct user_arg_ptr argv = { .ptr.native = __argv };
+  	struct user_arg_ptr envp = { .ptr.native = __envp };
+-#ifdef CONFIG_KSU
+-	ksu_handle_execveat((int *)AT_FDCWD, &filename, &argv, &envp, 0);
+-#endif
+  	return do_execveat_common(AT_FDCWD, filename, argv, envp, 0);
+  }
+ 
+diff --git a/fs/internal.h b/fs/internal.h
+index 4636887f4..8d0ca52e2 100644
+--- a/fs/internal.h
++++ b/fs/internal.h
+@@ -77,7 +77,6 @@ extern int finish_automount(struct vfsmount *, struct path *);
+ extern int sb_prepare_remount_readonly(struct super_block *);
+ 
+ extern void __init mnt_init(void);
+-int path_umount(struct path *path, int flags);
+ 
+ extern int __mnt_want_write_file(struct file *);
+ extern void __mnt_drop_write_file(struct file *);
+diff --git a/fs/namespace.c b/fs/namespace.c
+index d63407aa6..5e94ec9f4 100644
+--- a/fs/namespace.c
++++ b/fs/namespace.c
+@@ -1711,36 +1711,6 @@ SYSCALL_DEFINE1(oldumount, char __user *, name)
+ 
+ #endif
+ 
+-static int can_umount(const struct path *path, int flags)
+- {
+-	 struct mount *mnt = real_mount(path->mnt);
+-	 if (flags & ~(MNT_FORCE | MNT_DETACH | MNT_EXPIRE | UMOUNT_NOFOLLOW))
+-		 return -EINVAL;
+-	 if (!may_mount())
+-		 return -EPERM;
+-	 if (path->dentry != path->mnt->mnt_root)
+-		 return -EINVAL;
+-	 if (!check_mnt(mnt))
+-		 return -EINVAL;
+-	 if (mnt->mnt.mnt_flags & MNT_LOCKED)
+-		 return -EINVAL;
+-	 if (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))
+-		 return -EPERM;
+-	 return 0;
+- }
+-
+-int path_umount(struct path *path, int flags)
+- {
+-	 struct mount *mnt = real_mount(path->mnt);
+-	 int ret;
+-	 ret = can_umount(path, flags);
+-	 if (!ret)
+-		 ret = do_umount(mnt, flags);
+-	 dput(path->dentry);
+-	 mntput_no_expire(mnt);
+-	 return ret;
+- }
+-EXPORT_SYMBOL(path_umount);
+ static bool is_mnt_ns_file(struct dentry *dentry)
+ {
+ 	/* Is this a proxy for a mount namespace? */
+diff --git a/fs/open.c b/fs/open.c
+index 5a8767cd0..e82ec1c2e 100644
+--- a/fs/open.c
++++ b/fs/open.c
+@@ -450,17 +450,8 @@ long do_faccessat(int dfd, const char __user *filename, int mode)
+ 	return res;
+ }
+ 
+- #ifdef CONFIG_KSU
+-__attribute__((hot)) 
+-extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user,
+-				int *mode, int *flags);
+-#endif
+-
+- SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)
++SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)
+  {
+-#ifdef CONFIG_KSU
+-	ksu_handle_faccessat(&dfd, &filename, &mode, NULL);
+-#endif
+  	return do_faccessat(dfd, filename, mode);
+  }
+ 
+diff --git a/fs/read_write.c b/fs/read_write.c
+index d6366353a..650fc7e0f 100644
+--- a/fs/read_write.c
++++ b/fs/read_write.c
+@@ -586,18 +586,8 @@ ssize_t ksys_read(unsigned int fd, char __user *buf, size_t count)
+ 	return ret;
+ }
+ 
+-#ifdef CONFIG_KSU
+-extern bool ksu_vfs_read_hook __read_mostly;
+-extern __attribute__((cold)) int ksu_handle_sys_read(unsigned int fd,
+-				char __user **buf_ptr, size_t *count_ptr);
+-#endif
+-
+ SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
+ {
+-#ifdef CONFIG_KSU
+-	if (unlikely(ksu_vfs_read_hook)) 
+-		ksu_handle_sys_read(fd, &buf, &count);
+-#endif
+ 	return ksys_read(fd, buf, count);
+ }
+ 
+diff --git a/fs/stat.c b/fs/stat.c
+index 94dc334ef..376543199 100644
+--- a/fs/stat.c
++++ b/fs/stat.c
+@@ -353,12 +353,6 @@ SYSCALL_DEFINE2(newlstat, const char __user *, filename,
+ 	return cp_new_stat(&stat, statbuf);
+ }
+ 
+-#ifdef CONFIG_KSU
+-__attribute__((hot)) 
+-extern int ksu_handle_stat(int *dfd, const char __user **filename_user,
+-				int *flags);
+-#endif
+-
+ #if !defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_SYS_NEWFSTATAT)
+ SYSCALL_DEFINE4(newfstatat, int, dfd, const char __user *, filename,
+ 		struct stat __user *, statbuf, int, flag)
+@@ -366,10 +360,6 @@ SYSCALL_DEFINE4(newfstatat, int, dfd, const char __user *, filename,
+ 	struct kstat stat;
+ 	int error;
+ 
+-#ifdef CONFIG_KSU
+-	ksu_handle_stat(&dfd, &filename, &flag);
+-#endif
+-
+ 	error = vfs_fstatat(dfd, filename, &stat, flag);
+ 	if (error)
+ 		return error;
+diff --git a/include/linux/seccomp.h b/include/linux/seccomp.h
+index e77f7b4f3..e5320f6c8 100644
+--- a/include/linux/seccomp.h
++++ b/include/linux/seccomp.h
+@@ -11,7 +11,6 @@
+ #ifdef CONFIG_SECCOMP
+ 
+ #include <linux/thread_info.h>
+-#include <linux/atomic.h>
+ #include <asm/seccomp.h>
+ 
+ struct seccomp_filter;
+@@ -28,7 +27,6 @@ struct seccomp_filter;
+  */
+ struct seccomp {
+ 	int mode;
+-	atomic_t filter_count;
+ 	struct seccomp_filter *filter;
+ };
+ 
+diff --git a/kernel/reboot.c b/kernel/reboot.c
+index 75da948e7..3a87fee47 100644
+--- a/kernel/reboot.c
++++ b/kernel/reboot.c
+@@ -305,11 +305,6 @@ DEFINE_MUTEX(system_transition_mutex);
+  *
+  * reboot doesn't sync: do that yourself before calling this.
+  */
+-
+-#ifdef CONFIG_KSU
+-extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);
+-#endif
+-
+ SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,
+ 		void __user *, arg)
+ {
+@@ -317,10 +312,6 @@ SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,
+ 	char buffer[256];
+ 	int ret = 0;
+ 
+-#ifdef CONFIG_KSU 
+-	ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);
+-#endif
+-
+ 	/* We only trust the superuser with rebooting the system. */
+ 	if (!ns_capable(pid_ns->user_ns, CAP_SYS_BOOT))
+ 		return -EPERM;
+diff --git a/security/selinux/hooks.c b/security/selinux/hooks.c
+index 762f550eb..8e5028f84 100644
+--- a/security/selinux/hooks.c
++++ b/security/selinux/hooks.c
+@@ -280,7 +280,7 @@ static int __inode_security_revalidate(struct inode *inode,
+ 				       struct dentry *dentry,
+ 				       bool may_sleep)
+ {
+-	struct inode_security_struct *isec = selinux_inode(inode);
++	struct inode_security_struct *isec = inode->i_security;
+ 
+ 	might_sleep_if(may_sleep);
+ 
+@@ -301,7 +301,7 @@ static int __inode_security_revalidate(struct inode *inode,
+ 
+ static struct inode_security_struct *inode_security_novalidate(struct inode *inode)
+ {
+-	return selinux_inode(inode);
++	return inode->i_security;
+ }
+ 
+ static struct inode_security_struct *inode_security_rcu(struct inode *inode, bool rcu)
+@@ -311,7 +311,7 @@ static struct inode_security_struct *inode_security_rcu(struct inode *inode, boo
+ 	error = __inode_security_revalidate(inode, NULL, !rcu);
+ 	if (error)
+ 		return ERR_PTR(error);
+-	return selinux_inode(inode);
++	return inode->i_security;
+ }
+ 
+ /*
+@@ -320,14 +320,14 @@ static struct inode_security_struct *inode_security_rcu(struct inode *inode, boo
+ static struct inode_security_struct *inode_security(struct inode *inode)
+ {
+ 	__inode_security_revalidate(inode, NULL, true);
+-	return selinux_inode(inode);
++	return inode->i_security;
+ }
+ 
+ static struct inode_security_struct *backing_inode_security_novalidate(struct dentry *dentry)
+ {
+ 	struct inode *inode = d_backing_inode(dentry);
+ 
+-	return selinux_inode(inode);
++	return inode->i_security;
+ }
+ 
+ /*
+@@ -338,7 +338,7 @@ static struct inode_security_struct *backing_inode_security(struct dentry *dentr
+ 	struct inode *inode = d_backing_inode(dentry);
+ 
+ 	__inode_security_revalidate(inode, dentry, true);
+-	return selinux_inode(inode);
++	return inode->i_security;
+ }
+ 
+ static void inode_free_rcu(struct rcu_head *head)
+@@ -351,7 +351,7 @@ static void inode_free_rcu(struct rcu_head *head)
+ 
+ static void inode_free_security(struct inode *inode)
+ {
+-	struct inode_security_struct *isec = selinux_inode(inode);
++	struct inode_security_struct *isec = inode->i_security;
+ 	struct superblock_security_struct *sbsec = inode->i_sb->s_security;
+ 
+ 	/*
+@@ -1549,7 +1549,7 @@ static int selinux_genfs_get_sid(struct dentry *dentry,
+ static int inode_doinit_with_dentry(struct inode *inode, struct dentry *opt_dentry)
+ {
+ 	struct superblock_security_struct *sbsec = NULL;
+-	struct inode_security_struct *isec = selinux_inode(inode);
++	struct inode_security_struct *isec = inode->i_security;
+ 	u32 task_sid, sid = 0;
+ 	u16 sclass;
+ 	struct dentry *dentry;
+@@ -1857,7 +1857,7 @@ static int inode_has_perm(const struct cred *cred,
+ 		return 0;
+ 
+ 	sid = cred_sid(cred);
+-	isec = selinux_inode(inode);
++	isec = inode->i_security;
+ 
+ 	return avc_has_perm(&selinux_state,
+ 			    sid, isec->sid, isec->sclass, perms, adp);
+@@ -3079,7 +3079,7 @@ static int selinux_inode_init_security(struct inode *inode, struct inode *dir,
+ 
+ 	/* Possibly defer initialization to selinux_complete_init. */
+ 	if (sbsec->flags & SE_SBINITIALIZED) {
+-		struct inode_security_struct *isec = selinux_inode(inode);
++		struct inode_security_struct *isec = inode->i_security;
+ 		isec->sclass = inode_mode_to_security_class(inode->i_mode);
+ 		isec->sid = newsid;
+ 		isec->initialized = LABEL_INITIALIZED;
+@@ -3178,7 +3178,7 @@ static noinline int audit_inode_permission(struct inode *inode,
+ 					   int result)
+ {
+ 	struct common_audit_data ad;
+-	struct inode_security_struct *isec = selinux_inode(inode);
++	struct inode_security_struct *isec = inode->i_security;
+ 	int rc;
+ 
+ 	ad.type = LSM_AUDIT_DATA_INODE;
+@@ -4289,7 +4289,7 @@ static int selinux_task_kill(struct task_struct *p, struct siginfo *info,
+ static void selinux_task_to_inode(struct task_struct *p,
+ 				  struct inode *inode)
+ {
+-	struct inode_security_struct *isec = selinux_inode(inode);
++	struct inode_security_struct *isec = inode->i_security;
+ 	u32 sid = task_sid(p);
+ 
+ 	spin_lock(&isec->lock);
+@@ -6702,7 +6702,7 @@ static void selinux_release_secctx(char *secdata, u32 seclen)
+ 
+ static void selinux_inode_invalidate_secctx(struct inode *inode)
+ {
+-	struct inode_security_struct *isec = selinux_inode(inode);
++	struct inode_security_struct *isec = inode->i_security;
+ 
+ 	spin_lock(&isec->lock);
+ 	isec->initialized = LABEL_INVALID;
+diff --git a/security/selinux/selinuxfs.c b/security/selinux/selinuxfs.c
+index 9c99c5ab3..97eb06073 100644
+--- a/security/selinux/selinuxfs.c
++++ b/security/selinux/selinuxfs.c
+@@ -1381,7 +1381,7 @@ static int sel_make_bools(struct selinux_fs_info *fsi)
+ 			goto out;
+ 		}
+ 
+-		isec = selinux_inode(inode);
++		isec = (struct inode_security_struct *)inode->i_security;
+ 		ret = security_genfs_sid(fsi->state, "selinuxfs", page,
+ 					 SECCLASS_FILE, &sid);
+ 		if (ret) {
+@@ -2014,7 +2014,7 @@ static int sel_fill_super(struct super_block *sb, void *data, int silent)
+ 	}
+ 
+ 	inode->i_ino = ++fsi->last_ino;
+-	isec = selinux_inode(inode);
++	isec = (struct inode_security_struct *)inode->i_security;
+ 	isec->sid = SECINITSID_DEVNULL;
+ 	isec->sclass = SECCLASS_CHR_FILE;
+ 	isec->initialized = LABEL_INITIALIZED;
+diff --git a/security/selinux/xfrm.c b/security/selinux/xfrm.c
+index f6d41a657..9e803d2a6 100644
+--- a/security/selinux/xfrm.c
++++ b/security/selinux/xfrm.c
+@@ -79,7 +79,7 @@ static int selinux_xfrm_alloc_user(struct xfrm_sec_ctx **ctxp,
+ 				   gfp_t gfp)
+ {
+ 	int rc;
+-	const struct task_security_struct *tsec = selinux_cred(current_cred());
++	const struct task_security_struct *tsec = current_security();
+ 	struct xfrm_sec_ctx *ctx = NULL;
+ 	u32 str_len;
+ 
+@@ -138,7 +138,7 @@ static void selinux_xfrm_free(struct xfrm_sec_ctx *ctx)
+  */
+ static int selinux_xfrm_delete(struct xfrm_sec_ctx *ctx)
+ {
+-	const struct task_security_struct *tsec = selinux_cred(current_cred());
++	const struct task_security_struct *tsec = current_security();
+ 
+ 	if (!ctx)
+ 		return 0;
