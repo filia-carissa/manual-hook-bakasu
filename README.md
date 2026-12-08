@@ -1,2 +1,2 @@
 # manual-hook-bakasu
-manual hook for 
+manual hook for bakasu
